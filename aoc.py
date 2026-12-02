@@ -67,7 +67,7 @@ import time
 from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable, Iterator, Self
+from typing import Any, Callable, Iterator, Self, cast
 
 import requests
 
@@ -199,79 +199,78 @@ def mock(content: str, day: int | None = None) -> None:
 # Getting complex queries
 
 
-class NewParse[T = None, P: NewParse[Any, Any] | None = None]:
+class SectionParser[*Ts](tuple[*Ts]):
     day: int
     remaining: list[str]
-    parent: P
-    value: T
 
-    def __init__(self, day: int, remaining: list[str], parent: P, value: T) -> None:
+    def __new__(cls, day: int, remaining: list[str], elements: tuple[*Ts]) -> Self:
+        self = super().__new__(cls, elements)
         self.day = day
         self.remaining = remaining
-        self.parent = parent
-        self.value = value
+        return self
 
     @classmethod
-    def for_day(cls, day: int) -> NewParse[None, None]:
-        return NewParse[None, None](day, get_lines(day), None, None)
+    def for_day(cls, day: int) -> SectionParser[*()]:
+        return SectionParser(day, get_lines(day), ())
 
     @classmethod
-    def for_today(cls) -> NewParse[None, None]:
+    def for_today(cls) -> SectionParser[*()]:
         return cls.for_day(guess_day_from_filename())
 
     @classmethod
-    def mocking(cls, content: str, day: int = 0) -> NewParse[None, None]:
-        return NewParse[None, None](day, content.splitlines(), None, None)
+    def mocking(cls, content: str, day: int = 0) -> SectionParser[*()]:
+        return SectionParser[*()](day, content.splitlines(), ())
 
-    ##########
+    ############################################################################
 
-    def get(self) -> T:
-        return self.value
-
-    def __iter__(self) -> Iterator[object]:  # todo: better type
-        if self.parent is None and self.value is None:
-            return iter([])
-        return iter([*(self.parent.__iter__() if self.parent else []), self.value])
-
-    def __getitem__(self, key: int) -> object:  # todo: better type
-        return list(self.__iter__())[key]
-
-    ##########
-
-    def mapped_to[X](self, value: X) -> NewParse[X, P]:
-        return NewParse(
-            day=self.day, remaining=self.remaining, parent=self.parent, value=value
+    def mapped_to[*Head, Tail, X](
+        self: SectionParser[*Head, Tail], value: X
+    ) -> SectionParser[*Head, X]:
+        return SectionParser(
+            day=self.day, remaining=self.remaining, elements=(*self[:-1], value)
         )
 
-    def mapping[X](self, func: Callable[[T], X]) -> NewParse[X, P]:
-        return self.mapped_to(func(self.value))
+    def mapping[*Head, Tail, X](
+        self: SectionParser[*Head, Tail], func: Callable[[Tail], X]
+    ) -> SectionParser[*Head, X]:
+        return self.mapped_to(func(self[-1]))
 
-    ##########
+    ############################################################################
 
-    def line(self) -> NewParse[str, Self]:
-        return NewParse(self.day, self.remaining[1:], self, self.remaining[0])
+    def add_line(self) -> SectionParser[*Ts, str]:
+        elements = cast(tuple[*Ts, str], (*self, self.remaining[0]))
+        return SectionParser(self.day, remaining=self.remaining[1:], elements=elements)
 
-    def lines(self) -> NewParse[list[str], Self]:
+    def add_lines(self) -> SectionParser[*Ts, list[str]]:
         if not "" in self.remaining:
-            return NewParse(self.day, remaining=[], parent=self, value=self.remaining)
+            elements = cast(tuple[*Ts, list[str]], (*self, self.remaining))
+            return SectionParser(self.day, remaining=[], elements=elements)
         index = self.remaining.index("")
-        return NewParse(
-            self.day, self.remaining[index + 1 :], self, self.remaining[:index]
+        elements = cast(tuple[*Ts, list[str]], (*self, self.remaining[:index]))
+        return SectionParser(
+            self.day,
+            remaining=self.remaining[index + 1 :],
+            elements=elements,
         )
 
-    def integers(self) -> NewParse[list[int], Self]:
-        return self.lines().mapping(lambda lines: [int(line) for line in lines])
+    def add_integer_lines(self) -> SectionParser[*Ts, list[int]]:
+        return self.add_lines().mapping(lambda lines: [int(line) for line in lines])
 
-    def comma_integers(self, separator: str = ",") -> NewParse[list[int], Self]:
-        return self.line().mapping(lambda line: [int(x) for x in line.split(separator)])
+    def add_comma_integer_line(
+        self, separator: str = ","
+    ) -> SectionParser[*Ts, list[int]]:
+        return self.add_line().mapping(
+            lambda line: [int(x) for x in line.split(separator)]
+        )
 
-    def dense_int_matrix(self) -> NewParse[list[list[int]], Self]:
-        return self.lines().mapping(
+    def add_dense_int_matrix(self) -> SectionParser[*Ts, list[list[int]]]:
+        return self.add_lines().mapping(
             lambda lines: [[int(x) for x in line.split()] for line in lines]
         )
 
-    def remaining_lines(self) -> NewParse[list[str], Self]:
-        return NewParse(self.day, remaining=[], parent=self, value=self.remaining)
+    def add_remaining_lines(self) -> SectionParser[*Ts, list[str]]:
+        elements = cast(tuple[*Ts, list[str]], (*self, self.remaining))
+        return SectionParser(self.day, remaining=[], elements=elements)
 
 
 class Parse:
@@ -424,17 +423,20 @@ class Parse:
 
 def get_integers() -> list[int]:
     """Get input as lines of integers."""
-    return NewParse.for_today().integers().get()
+    (integers,) = SectionParser.for_today().add_integer_lines()
+    return integers
 
 
 def get_comma_integers(separator: str = ",") -> list[int]:
     """Get input as a single line of comma separated integers."""
-    return NewParse.for_today().comma_integers(separator).get()
+    (comma_integers,) = SectionParser.for_today().add_comma_integer_line(separator)
+    return comma_integers
 
 
 def get_dense_int_matrix() -> list[list[int]]:
     """Get input as a dense integer matrix, i.e., one integer per character."""
-    return NewParse.for_today().dense_int_matrix().get()
+    (dense_int_matrix,) = SectionParser.for_today().add_dense_int_matrix()
+    return dense_int_matrix
 
 
 # ==============================================================================
