@@ -1,0 +1,7 @@
+.aoc-cookie
+/input
+
+__pycache__/
+.venv
+
+.DS_Store
