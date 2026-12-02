@@ -1,11 +1,11 @@
-r"""Library to get advent of code input for 2024.
+r"""Library to get advent of code input.
 
-It uses a cookie file (COOKIE.txt) to authenticate you on the aoc server. It
+It uses a cookie file (.aoc-cookie) to authenticate you on the aoc server. It
 then downloads and caches the input as not to spam the server.
 
 The cookie is a long hexadecimal number that you can manually extract from a
-manual request in your browser. Extract it and put it into the file COOKIE.txt
-next to your main Python scripts. Remember to append COOKIE.txt to your
+manual request in your browser. Extract it and put it into the file .aoc-cookie
+next to your main Python scripts. Remember to append .aoc-cookie to your
 .gitignore.
 
 Files will be downloaded to a directory named `input` in the same directory as
@@ -15,14 +15,15 @@ manually call code to download the file, it will just happen automatically the
 first time you request anything for that day. All you have to do is call one
 of the following lines:
 
-    aoc.get(1) # bytes data for day one
-    aoc.get_str(1) # string data for day one
-    aoc.get_lines(1) # input lines for day one
-    aoc.get_integers(1) # integers for day one (one per line)
-    aoc.get_comma_integers(1) # get one line of integers separated by commas
-    aoc.get_dense_int_matrix(1) # get a 2d matrix of ints with one per character
+    aoc.get() # bytes data for today
+    aoc.get_str() # string data for today
+    aoc.get_lines() # input lines for today
+    aoc.get_integers() # integers for today (one per line)
+    aoc.get_comma_integers() # get one line of integers separated by commas
+    aoc.get_dense_int_matrix() # get a 2d matrix of ints with one per character
 
     aoc.get_integers() # when called from `01-minimal.py` gets ints for day 1.
+    aoc.get_integers(2) # get integers for day 2 explicitly
 
 You can also leave out the number and it will get guessed from the file name of
 the main Python file by just taking all the numbers in the file name. So for
@@ -31,9 +32,9 @@ example `day_03.py` or `03-alternate.py` would query day 3; however files like
 what you want. You can rewrite that method, rename your files, or specify the
 day manually.
 
-Complex queries are possible, read the documentation for Parse below.
+Complex queries are possible, read the documentation for :class:`SectionParser`:
 
-    foo, bar = aoc.Parse().comma_integers().regex_lines(r"(\d+) => (.+)", (int, str))
+    foo, bar = aoc.SectionParser.for_today().add_comma_integer_line().add_regex_lines(r"(\d+) => (.+)", lambda m: (int(m[1]), m[2]))
 
 would parse a file that looks like
 
@@ -43,11 +44,10 @@ would parse a file that looks like
     2 => b
     3 => c
 
-and write a list of integers into foo, and a list of tuples, here [(1, "a"),
-(2, "b"), ...] into bar.
+and write a list of integers into foo, and a list of tuples, here `[(1, "a"),
+(2, "b"), ...]` into bar.
 
-This module also provides timer functionality. Read the documentation for Timer
-below.
+This module also provides timer functionality. Read the documentation for :class:`Timer`.
 
 Attributes:
     CACHE_DIRECTORY (Path): The directory to put the daily inputs in.
@@ -56,6 +56,7 @@ Attributes:
     MOCKS (dict[int | None, bytes]): Mocked inputs for testing.
     PROJECT_FOLDER (Path): The computed directory the main file is in.
     URL (str): A format url for a given day.
+    YEAR (int): The year of the Advent of Code event. Derived from the project folder name.
 """
 
 from __future__ import annotations
@@ -67,12 +68,12 @@ import time
 from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable, Iterator, Self, cast
+from typing import Any, Callable, Self, cast
 
 import requests
 
-YEAR = 2026
-PROJECT_FOLDER = Path(sys.argv[0]).parent
+PROJECT_FOLDER = Path(__file__).parent
+YEAR = int("".join(letter for letter in PROJECT_FOLDER.name if letter.isdigit()))
 COOKIE_PATH = PROJECT_FOLDER / ".aoc-cookie"
 URL = f"https://adventofcode.com/{YEAR}/day/{{}}/input"
 CACHE_FILE_NAME_TEMPLATE = "{:02d}.txt"
@@ -117,10 +118,16 @@ def guess_day_from_filename() -> int:
         int: The guessed day.
     """
     filename = Path(sys.argv[0]).name
-    return int("".join([letter for letter in filename if letter.isdigit()]))
+    numbers = "".join([letter for letter in filename if letter.isdigit()])
+    if not numbers:
+        return 0
+    return int(numbers)
 
 
-def get(day: int | None = None) -> bytes:
+TODAY = guess_day_from_filename()
+
+
+def get(day: int = TODAY) -> bytes:
     """Get bytes input for a specified day.
 
     If no day is specified it will try to guess from your file name by grabbing
@@ -134,14 +141,13 @@ def get(day: int | None = None) -> bytes:
     """
     if (mocked := MOCKS.get(None)) is not None:
         return mocked
-    day = day or guess_day_from_filename()
     if (mocked := MOCKS.get(day)) is not None:
         return mocked
     ensure_downloaded(day)
     return cache_file_for_day(day).read_bytes()
 
 
-def get_str(day: int | None = None) -> str:
+def get_str(day: int = TODAY) -> str:
     """Get the string input for a specified day.
 
     If no day is specified it will try to guess from your file name by grabbing
@@ -156,7 +162,7 @@ def get_str(day: int | None = None) -> str:
     return get(day).decode("utf8")
 
 
-def get_lines(day: int | None = None) -> list[str]:
+def get_lines(day: int = TODAY) -> list[str]:
     """Get one string per line for a specified day.
 
     If no day is specified it will try to guess from your file name by grabbing
@@ -200,221 +206,236 @@ def mock(content: str, day: int | None = None) -> None:
 
 
 class SectionParser[*Ts](tuple[*Ts]):
-    day: int
+    """A parser for sections of input for a specific day.
+
+    This class allows for parsing and transforming sections of input lines for a given day.
+
+    Example:
+        For an input like:
+        ```
+        1,2,3,4,5,6
+        3
+        4
+        5
+        6
+        7
+        ```
+
+        You can use
+
+        ```python
+        (a, b) = SectionParser.for_today().add_comma_integer_line().add_integer_lines()
+        ```
+
+        Which yields
+
+        ```
+        a = [1, 2, 3, 4, 5, 6]
+        b = [3, 4, 5, 6, 7]
+        ```
+
+    Attributes:
+        remaining (list[str]): The remaining lines of input for the day.
+    """
+
     remaining: list[str]
 
-    def __new__(cls, day: int, remaining: list[str], elements: tuple[*Ts]) -> Self:
+    def __new__(cls, remaining: list[str], elements: tuple[*Ts]) -> Self:
         self = super().__new__(cls, elements)
-        self.day = day
         self.remaining = remaining
         return self
 
     @classmethod
     def for_day(cls, day: int) -> SectionParser[*()]:
-        return SectionParser(day, get_lines(day), ())
+        """Get a SectionParser for a specific day.
+
+        Args:
+            day (int): The day number.
+
+        Returns:
+            SectionParser[*()]: The section parser for the day.
+        """
+        return SectionParser(get_lines(day), ())
 
     @classmethod
     def for_today(cls) -> SectionParser[*()]:
-        return cls.for_day(guess_day_from_filename())
+        """Get a SectionParser for today.
+
+        Returns:
+            SectionParser[*()]: The section parser for today.
+        """
+        return cls.for_day(TODAY)
 
     @classmethod
-    def mocking(cls, content: str, day: int = 0) -> SectionParser[*()]:
-        return SectionParser[*()](day, content.splitlines(), ())
+    def mocking(cls, content: str) -> SectionParser[*()]:
+        """Get a SectionParser mocking the content for the fictional day 0.
+
+        Args:
+            content (str): The mocked string content.
+
+        Returns:
+            SectionParser[*()]: The section parser for the mocked content.
+        """
+        return SectionParser[*()](content.splitlines(), ())
 
     ############################################################################
 
-    def mapped_to[*Head, Tail, X](
+    def transforming_last_to[*Head, Tail, X](
         self: SectionParser[*Head, Tail], value: X
     ) -> SectionParser[*Head, X]:
-        return SectionParser(
-            day=self.day, remaining=self.remaining, elements=(*self[:-1], value)
-        )
+        """Transform the last element of the section parser to a new value.
 
-    def mapping[*Head, Tail, X](
+        Args:
+            value (X): The new value to replace the last element with.
+
+        Returns:
+            SectionParser[*Head, X]: A new section parser with the last element transformed.
+        """
+        return SectionParser(remaining=self.remaining, elements=(*self[:-1], value))
+
+    def transforming_last[*Head, Tail, X](
         self: SectionParser[*Head, Tail], func: Callable[[Tail], X]
     ) -> SectionParser[*Head, X]:
-        return self.mapped_to(func(self[-1]))
+        """Transform the last element of the section parser using a function.
+
+        Args:
+            func (Callable[[Tail], X]): The function to transform the last element.
+
+        Returns:
+            SectionParser[*Head, X]: A new section parser with the last element transformed.
+        """
+        return self.transforming_last_to(func(self[-1]))
+
+    def mapping_last[*Head, X, Y](
+        self: SectionParser[*Head, list[X]], func: Callable[[X], Y]
+    ) -> SectionParser[*Head, list[Y]]:
+        """Map each element of the last list in the section parser using a function.
+
+        Args:
+            func (Callable[[X], Y]): The function to apply to each element of the last list.
+
+        Returns:
+            SectionParser[*Head, list[Y]]: A new section parser with the last list mapped.
+        """
+        return self.transforming_last(
+            lambda elements: [func(element) for element in elements]
+        )
 
     ############################################################################
 
     def add_line(self) -> SectionParser[*Ts, str]:
-        elements = cast(tuple[*Ts, str], (*self, self.remaining[0]))
-        return SectionParser(self.day, remaining=self.remaining[1:], elements=elements)
+        """Add the next line from the remaining lines to the section parser.
 
-    def add_lines(self) -> SectionParser[*Ts, list[str]]:
-        if not "" in self.remaining:
-            elements = cast(tuple[*Ts, list[str]], (*self, self.remaining))
-            return SectionParser(self.day, remaining=[], elements=elements)
-        index = self.remaining.index("")
+        Returns:
+            SectionParser[*Ts, str]: A new section parser with the next line added.
+        """
+        elements = cast(tuple[*Ts, str], (*self, self.remaining[0]))
+        return SectionParser(remaining=self.remaining[1:], elements=elements)
+
+    def add_lines[X](
+        self, type: Callable[[str], X] = str
+    ) -> SectionParser[*Ts, list[X]]:
+        """Add the next block of lines from the remaining lines to the section parser, converting each line using the specified type.
+
+        It will keep going until an empty line is encountered or the remaining lines are exhausted.
+
+        Args:
+            type (Callable[[str], X], optional): The function to convert each line. Defaults to str.
+
+        Returns:
+            SectionParser[*Ts, list[X]]: A new section parser with the next block of lines added and converted.
+        """
+        index = (
+            self.remaining.index("") if "" in self.remaining else len(self.remaining)
+        )
         elements = cast(tuple[*Ts, list[str]], (*self, self.remaining[:index]))
         return SectionParser(
-            self.day,
             remaining=self.remaining[index + 1 :],
             elements=elements,
-        )
+        ).mapping_last(type)
 
     def add_integer_lines(self) -> SectionParser[*Ts, list[int]]:
-        return self.add_lines().mapping(lambda lines: [int(line) for line in lines])
+        """Add the next block of lines from the remaining lines to the section parser, converting each line to an integer.
+
+        Returns:
+            SectionParser[*Ts, list[int]]: A new section parser with the next block of lines added and converted to integers.
+        """
+        return self.add_lines(int)
 
     def add_comma_integer_line(
         self, separator: str = ","
     ) -> SectionParser[*Ts, list[int]]:
-        return self.add_line().mapping(
+        """Add the next line from the remaining lines to the section parser, splitting it by the specified separator and converting each part to an integer.
+
+        Args:
+            separator (str, optional): The separator to use for splitting the line. Defaults to ",".
+
+        Returns:
+            SectionParser[*Ts, list[int]]: A new section parser with the next line added and converted to a list of integers.
+        """
+        return self.add_line().transforming_last(
             lambda line: [int(x) for x in line.split(separator)]
         )
 
     def add_dense_int_matrix(self) -> SectionParser[*Ts, list[list[int]]]:
-        return self.add_lines().mapping(
-            lambda lines: [[int(x) for x in line.split()] for line in lines]
-        )
+        """Add the next block of lines from the remaining lines to the section parser, converting each line to a list of integers.
+
+        Example:
+            If the next block of lines is:
+
+            ```
+            123
+            456
+            789
+            ```
+
+            It will be converted to `[[1, 2, 3], [4, 5, 6], [7, 8, 9]]`
+
+        Returns:
+            SectionParser[*Ts, list[list[int]]]: A new section parser with the next block of lines added and converted to a dense integer matrix.
+        """
+        return self.add_lines(lambda line: [int(x) for x in line])
 
     def add_remaining_lines(self) -> SectionParser[*Ts, list[str]]:
+        """Add all remaining lines from the remaining lines to the section parser.
+
+        Returns:
+            SectionParser[*Ts, list[str]]: A new section parser with all remaining lines added.
+        """
         elements = cast(tuple[*Ts, list[str]], (*self, self.remaining))
-        return SectionParser(self.day, remaining=[], elements=elements)
+        return SectionParser(remaining=[], elements=elements)
 
-
-class Parse:
-    r"""Do complex parses of multiple different blocks if necessary.
-
-    For example
-
-        foo, bar = aoc.Parse().comma_integers().regex(r"(\d+) => (.+)", (int, str))
-
-    would parse a file that looks like
-
-        1,2,3,4,5,6
-
-        1 => a
-        2 => b
-        3 => c
-
-    and write a list of integers into foo, and a list of tuples, here
-    [(1, "a"), (2, "b"), ...] into bar. Read the documentation for each function
-    below. A single item would not automatically be unwrapped from the list so
-    it can be gotten with
-
-        foo = aoc.Parse().comma_integers().get()
-
-    Parse can be supplied with an optional day in the constructor.
-
-    Attributes:
-        buffer (str): The buffer of the remaining input.
-        day (int): The observed day.
-        sections (list): The sections that have already been parsed.
-    """
-
-    day: int
-    sections: list[list[object] | str]
-    buffer: list[str]
-
-    def __init__(self, day: int | None = None, alt: str | None = None):
-        self.day = day or guess_day_from_filename()
-        self.sections = []
-        self.buffer = get_lines(self.day) if alt is None else alt.split("\n")
-
-    def __iter__(self) -> Iterator[object]:
-        return iter(self.sections)
-
-    def __getitem__(self, key: int) -> object:
-        return self.sections[key]
-
-    def get(self) -> object:
-        """Get the single first item that has already been parsed."""
-        assert len(self.sections) == 1
-        return self.sections[0]
-
-    def _remove_trailing_next(self) -> None:
-        """Remove the next line if it is empty."""
-        if self.buffer and (self.buffer[0] == ""):
-            self.buffer.pop(0)
-
-    def line(self) -> Parse:
-        """Gets a single line."""
-        self.sections.append(self.buffer.pop(0))
-        self._remove_trailing_next()
-        return self
-
-    def lines(self) -> Parse:
-        """Gets a list of lines until one is empty."""
-        current_section: list[str] = []
-        while self.buffer and (line := self.buffer.pop(0)):
-            current_section.append(line)
-        self.sections.append(current_section)
-        return self
-
-    def regex_lines(self, query: str, data_types: list[Callable]) -> Parse:
-        r"""Match a list of lines until one is empty to regex and convert them
-        to given data types.
-
-        For example
-
-            foo = aoc.Parse().regex_lines(r"(\d+) => (.+)", (int, str)).get()
-
-        would parse a file that looks like
-
-            1 => a
-            2 => b
-            3 => c
-
-        And write it into foo as a list of tuples looking like [(1, "a"),
-        (2, "b"), (3, "c")].
+    def add_regex_lines[X](
+        self: SectionParser[*Ts],
+        pattern: str,
+        func: Callable[[tuple[str, ...]], X] = lambda x: x,
+    ) -> SectionParser[*Ts, list[X]]:
+        """Add the next block of lines from the remaining lines to the section parser, parsing each line with the specified regular expression pattern.
 
         Args:
-            query (str): The regex query.
-            data_types (list[Callable]): The datatype conversion.
+            pattern (str): The regular expression pattern to use for parsing each line.
+            func (Callable[[tuple[str, ...]], X], optional): A function to transform the matched groups into the desired type. Defaults to the identity function.
+
+        Returns:
+            SectionParser[*Ts, list[X]]: A new section parser with the next block of lines added and parsed according to the pattern.
         """
-        self.lines()
-        pattern = re.compile(query)
-        self.sections[-1] = [
-            [
-                dtype(match)
-                for match, dtype in zip(pattern.match(line).groups(), data_types)
-            ]
-            for line in self.sections[-1]
-        ]
-        return self
+        compiled_pattern = re.compile(pattern)
 
-    def regex_lines_single(self, query: str, data_type: Callable) -> Parse:
-        """Like regex_lines but does not return a tuple but a single element."""
-        self.regex_lines(query, [data_type])
-        self.sections[-1] = [line[0] for line in self.sections[-1]]
-        return self
+        def map_line(line: str) -> tuple[str, ...]:
+            match = compiled_pattern.fullmatch(line)
+            if not match:
+                raise ValueError(f"Line does not match pattern: {line}")
+            return match.groups()
 
-    def integers(self) -> Parse:
-        """Reads the lines as integers until there is an empty line."""
-        self.lines()
-        self.sections[-1] = [int(line) for line in self.sections[-1]]
-        return self
+        return self.add_lines().transforming_last(
+            lambda lines: [func(map_line(line)) for line in lines]
+        )
 
-    def comma_integers(self, separator: str = ",") -> Parse:
-        """Reads a single line as comma separated integers.
-
-        Args:
-            separator (str, optional): The separator, by default ",".
-        """
-        self.sections.append([int(x) for x in self.buffer.pop(0).split(separator)])
-        self._remove_trailing_next()
-        return self
-
-    def dense_int_matrix(self) -> Parse:
-        """Read a dense integer matrix with one integer per character into a 2d
-        array. For example
-
-            1234
-            5678
-            9012
-
-        yields [[1, 2, 3, 4], [5, 6, 7, 8], [9, 0, 1, 2]].
-        """
-        self.lines()
-        self.sections[-1] = [[int(char) for char in line] for line in self.sections[-1]]
-        return self
-
-    def remaining_lines(self) -> Parse:
-        """Put the remaining lines into the next variable for manual parsing."""
-        self.sections.append(self.buffer)
-        self.buffer = []
-        return self
+    def regex_lines_single[X](
+        self, pattern: str, data_type: Callable[[str], X]
+    ) -> SectionParser[*Ts, list[X]]:
+        """Like add_regex_lines but does not return a tuple but a single element."""
+        return self.add_regex_lines(pattern, func=lambda line: data_type(line[0]))
 
 
 # ==============================================================================
@@ -422,19 +443,36 @@ class Parse:
 
 
 def get_integers() -> list[int]:
-    """Get input as lines of integers."""
+    """Get input as lines of integers.
+
+    Returns:
+        list[int]: The list of integers parsed from the input lines.
+    """
     (integers,) = SectionParser.for_today().add_integer_lines()
     return integers
 
 
 def get_comma_integers(separator: str = ",") -> list[int]:
-    """Get input as a single line of comma separated integers."""
+    """Get input as a single line of comma separated integers.
+
+    Args:
+        separator (str, optional): The separator used in the line. Defaults to ",".
+
+    Returns:
+        list[int]: The list of integers parsed from the line.
+    """
     (comma_integers,) = SectionParser.for_today().add_comma_integer_line(separator)
     return comma_integers
 
 
 def get_dense_int_matrix() -> list[list[int]]:
-    """Get input as a dense integer matrix, i.e., one integer per character."""
+    """Get input as a dense integer matrix, i.e., one integer per character.
+
+    See add_dense_int_matrix for more details on the expected input format.
+
+    Returns:
+        list[list[int]]: The dense integer matrix parsed from the input lines.
+    """
     (dense_int_matrix,) = SectionParser.for_today().add_dense_int_matrix()
     return dense_int_matrix
 
