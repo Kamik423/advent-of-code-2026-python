@@ -524,7 +524,7 @@ class Timer(AbstractContextManager["Timer"]):
     receive a label.
     """
 
-    times: list[float]
+    times: list[int]
     sections: list[str]
     remaining_labels: list[str]
     finished: bool = False
@@ -554,7 +554,7 @@ class Timer(AbstractContextManager["Timer"]):
         return self.remaining_labels.pop(0) if self.remaining_labels else ""
 
     def __enter__(self) -> Timer:
-        self.times = [time.time()]
+        self.times = [time.perf_counter_ns()]
         return self
 
     def mark(self, name: str | None = None) -> None:
@@ -563,7 +563,7 @@ class Timer(AbstractContextManager["Timer"]):
         Args:
             name (str, optional): The name of the section. Autolabeled usually.
         """
-        self.times.append(time.time())
+        self.times.append(time.perf_counter_ns())
         self.sections.append(name or self.next_label())
 
     def last_mark(self, name: str | None = None) -> None:
@@ -582,16 +582,16 @@ class Timer(AbstractContextManager["Timer"]):
         traceback: TracebackType | None,
     ) -> None:
         if not self.finished:
-            self.times.append(time.time())
+            self.times.append(time.perf_counter_ns())
             self.sections.append(self.next_label())
 
         if self.silent or exception_type is not None:
             return
 
-        self.times = [1000 * t for t in self.times]
+        self.times_ms = [float(t) / 1_000_000.0 for t in self.times]
 
         label_length = max(len(label) for label in self.sections)
-        last_col_length = len(f"{self.times[-1] - self.times[0]:.03f}") + 3
+        last_col_length = len(f"{self.times_ms[-1] - self.times_ms[0]:.03f}") + 3
 
         def separator(character: str, continuous: bool = True) -> str:
             return (
@@ -607,8 +607,8 @@ class Timer(AbstractContextManager["Timer"]):
         print(toprule)
         print(f"{'Day'.ljust(label_length)}    {self.day.rjust(last_col_length)}")
         print(midrule)
-        if len(self.times) > 2:
-            for (time_a, time_b), label in zip(pairwise(self.times), self.sections):
+        if len(self.times_ms) > 2:
+            for (time_a, time_b), label in zip(pairwise(self.times_ms), self.sections):
                 print(
                     label.ljust(label_length)
                     + "    "
@@ -618,7 +618,7 @@ class Timer(AbstractContextManager["Timer"]):
         print(
             "Total".ljust(label_length)
             + "    "
-            + f"{self.times[-1] - self.times[0]:.03f} ms".rjust(last_col_length)
+            + f"{self.times_ms[-1] - self.times_ms[0]:.03f} ms".rjust(last_col_length)
         )
 
         print(bottomrule)
